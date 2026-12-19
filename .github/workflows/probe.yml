@@ -1,0 +1,24 @@
+name: Probe Windows ARM64
+on: { push: { branches: [probe] } }
+permissions: { contents: write }
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
+        run: gh release download v0.7.0 -p "*win-arm64.exe" -D dl
+      - run: |
+          "LOCALAPPDATA=$env:LOCALAPPDATA USER=$env:USERNAME arch=$env:PROCESSOR_ARCHITECTURE"
+          $t = Get-Date
+          $p = Start-Process (Get-Item dl/*.exe).FullName -ArgumentList '/S' -Wait -PassThru
+          "exit $($p.ExitCode) after $((Get-Date) - $t)"
+          foreach ($i in 1..4) {
+            "--- check $i"; Get-Process | Where-Object { $_.Path -match 'Fabric|nsis|Temp' } | Select-Object Name, Id, Path | Format-Table -Auto | Out-String -Width 250
+            foreach ($d in "$env:LOCALAPPDATA\Programs", 'C:\Program Files', 'C:\Program Files (x86)', 'C:\Program Files (Arm)') { Get-ChildItem $d -Filter '*abric*' -EA 0 | ForEach-Object { "$($_.FullName): $((Get-ChildItem $_.FullName -Recurse -File -EA 0 | Measure-Object).Count) files" ; Get-ChildItem $_.FullName | Select-Object -First 40 Name, Length | Format-Table | Out-String } }
+            Start-Sleep 15
+          }
+          Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*, HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* -EA 0 | Where-Object DisplayName -match Fabric | Format-List DisplayName, InstallLocation, UninstallString
+          Get-WinEvent -LogName Application -MaxEvents 30 -EA 0 | Where-Object { $_.LevelDisplayName -eq 'Error' } | Format-List TimeCreated, Message
+          Get-MpThreatDetection -EA 0 | Format-List
