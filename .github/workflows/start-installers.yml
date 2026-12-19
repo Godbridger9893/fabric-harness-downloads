@@ -39,6 +39,10 @@ jobs:
           $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Fabric Harness.exe' | Select-Object -First 1
           if (-not $exe) { throw 'the app was not installed' }
           "APP=$($exe.FullName)" >> $env:GITHUB_ENV
+          $dir = Split-Path $exe.FullName
+          foreach ($f in 'ffmpeg.dll', 'libEGL.dll', 'libGLESv2.dll', 'resources\app.asar') { if (-not (Test-Path "$dir\$f")) { throw "missing $f" } }
+          $pty = "$dir\resources\app.asar.unpacked\node_modules\node-pty\prebuilds\win32-${{ matrix.arch }}\conpty\OpenConsole.exe"
+          if (-not (Test-Path $pty)) { throw "missing $pty" }
           $exe.FullName
           Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Fabric*' | ForEach-Object FullName
       - name: Start the app
@@ -81,9 +85,10 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq xvfb dbus-x11 gnome-keyring
-          # Ubuntu 24.04 desktops restrict this; GitHub's machines may not.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
-          dpkg -l | grep -i libfuse || true
+          # Ubuntu 24.04 desktops restrict this and have fuse3; GitHub's machines may not.
+          if [[ '${{ matrix.os }}' == ubuntu-24.04* ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
+          sudo apt-get install -yq fuse3
+          ! dpkg -s libfuse2 libfuse2t64 2>/dev/null | grep -q 'ok installed'
       - name: Install the .deb
         run: sudo apt-get install -yq ./dl/*.deb
       - name: Start the .deb app
@@ -95,8 +100,8 @@ jobs:
         if: always()
         run: |
           APP=$(readlink -f "$(command -v fabric-harness)")
-          export ELECTRON_RUN_AS_NODE=1 APP PROOF="$(dirname "$APP")/resources/app.asar/dist/native-binding-proof.js"
-          dbus-run-session -- bash -c 'echo test | gnome-keyring-daemon --unlock --components=secrets >/dev/null; "$APP" "$PROOF"'
+          export ELECTRON_RUN_AS_NODE=1 APP ASAR="$(dirname "$APP")/resources/app.asar"
+          dbus-run-session -- bash -c 'echo test | gnome-keyring-daemon --unlock --components=secrets >/dev/null; "$APP" native-linux.cjs "$ASAR"'
       - name: Start the AppImage as downloaded
         if: always()
         run: |
