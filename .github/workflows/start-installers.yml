@@ -5,7 +5,7 @@ on:
     inputs:
       tag:
         description: Release to test (a draft works too)
-        default: v0.7.0
+        default: v0.7.1
 
 # Reading a draft release needs write access.
 permissions:

@@ -18,5 +18,4 @@ installers and the test that starts them, not the app's source code.
 The apps are not signed with a paid certificate, so macOS and Windows show a warning the
 first time you open them. Compare your download with `SHA256SUMS.txt` in the release.
 
-Fabric Harness is modified from [TasteCode](https://github.com/Leonxlnx/tastecode) and is
-not made or endorsed by its contributors. Apache License 2.0; see `LICENSE` and `NOTICE`.
+Apache License 2.0; see `LICENSE`. Open source notices are included in the app.
