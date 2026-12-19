@@ -1,0 +1,134 @@
+name: Start every installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to test (a draft works too)
+        default: v0.7.0
+
+# Reading a draft release needs write access.
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: gh release download $env:TAG -p "*win-${{ matrix.arch }}.exe" -D dl
+      - name: Install
+        run: |
+          $p = Start-Process (Get-Item dl/*.exe).FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Fabric Harness.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'the app was not installed' }
+          "APP=$($exe.FullName)" >> $env:GITHUB_ENV
+          $exe.FullName
+          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Fabric*' | ForEach-Object FullName
+      - name: Start the app
+        run: node smoke.mjs win-${{ matrix.arch }} "$env:APP"
+      - name: Terminal and password store
+        if: always()
+        run: |
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          $proof = Join-Path (Split-Path $env:APP) 'resources\app.asar\dist\native-binding-proof.js'
+          $p = Start-Process $env:APP -ArgumentList "`"$proof`"" -Wait -PassThru -NoNewWindow -RedirectStandardOutput o.txt -RedirectStandardError e.txt
+          Get-Content o.txt, e.txt
+          if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
+      - name: Uninstall
+        if: always()
+        run: |
+          $un = Get-ChildItem (Split-Path $env:APP) -Filter 'Uninstall*.exe' | Select-Object -First 1
+          Start-Process $un.FullName -ArgumentList '/S' -Wait
+          foreach ($i in 1..60) { if (-not (Test-Path $env:APP)) { exit 0 }; Start-Sleep 1 }
+          throw 'the app is still there after uninstalling'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'win-${{ matrix.arch }}', path: results }
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, image: x86_64, deb: amd64 }
+          - { os: ubuntu-24.04, image: x86_64, deb: amd64 }
+          - { os: ubuntu-24.04-arm, image: arm64, deb: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: gh release download "$TAG" -p "*linux-${{ matrix.image }}.AppImage" -p "*linux-${{ matrix.deb }}.deb" -D dl
+      - name: Match a normal Ubuntu desktop
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq xvfb dbus-x11 gnome-keyring
+          # Ubuntu 24.04 desktops restrict this; GitHub's machines may not.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
+          dpkg -l | grep -i libfuse || true
+      - name: Install the .deb
+        run: sudo apt-get install -yq ./dl/*.deb
+      - name: Start the .deb app
+        if: always()
+        run: |
+          APP=$(readlink -f "$(command -v fabric-harness)"); ls -l "$(dirname "$APP")/chrome-sandbox"
+          xvfb-run -a dbus-run-session -- node smoke.mjs deb-${{ matrix.os }} "$APP"
+      - name: Terminal and password store
+        if: always()
+        run: |
+          APP=$(readlink -f "$(command -v fabric-harness)")
+          export ELECTRON_RUN_AS_NODE=1 APP PROOF="$(dirname "$APP")/resources/app.asar/dist/native-binding-proof.js"
+          dbus-run-session -- bash -c 'echo test | gnome-keyring-daemon --unlock --components=secrets >/dev/null; "$APP" "$PROOF"'
+      - name: Start the AppImage as downloaded
+        if: always()
+        run: |
+          chmod +x dl/*.AppImage
+          xvfb-run -a dbus-run-session -- node smoke.mjs appimage-${{ matrix.os }} "$(realpath dl/*.AppImage)"
+      - name: Remove the .deb
+        if: always()
+        run: sudo apt-get remove -yq fabric-harness; ! command -v fabric-harness
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'linux-${{ matrix.os }}', path: results }
+
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, arch: arm64 }
+          - { os: macos-15-intel, arch: x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: gh release download "$TAG" -p "*mac-${{ matrix.arch }}.dmg" -D dl
+      - name: Install
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/fh dl/*.dmg
+          cp -R /tmp/fh/*.app /Applications/; hdiutil detach /tmp/fh
+          codesign --verify --deep --strict "/Applications/Fabric Harness.app"
+      - run: node smoke.mjs mac-${{ matrix.arch }} "/Applications/Fabric Harness.app/Contents/MacOS/Fabric Harness"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'mac-${{ matrix.arch }}', path: results }
